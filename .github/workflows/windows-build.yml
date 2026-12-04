@@ -1,0 +1,46 @@
+name: Build Basinpack for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        working-directory: Basinpack
+        run: |
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build EXE
+        working-directory: Basinpack
+        run: |
+          pyinstaller --noconfirm --clean --windowed --name Basinpack --onedir --collect-all PySide6 run_basinpack.py
+
+      - name: Install Inno Setup
+        run: choco install innosetup --yes
+
+      - name: Build Setup
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "Basinpack\installer\Basinpack.iss"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Basinpack-Setup
+          path: Basinpack/installer/Output/Basinpack-Setup.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Basinpack-EXE
+          path: Basinpack/dist/Basinpack/

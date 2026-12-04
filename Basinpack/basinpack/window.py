@@ -5,9 +5,10 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFileDialog, QFrame, QProgressBar, QMessageBox, QLineEdit, QListWidget,
-    QListWidgetItem, QStackedWidget, QComboBox
+    QListWidgetItem, QStackedWidget, QComboBox, QInputDialog
 )
 from .extractor import ExtractWorker
+from .torrent import TorrentWorker
 
 STYLE = """
 QMainWindow, QWidget { background: #080e1d; color: #eef3ff; font-family: 'Segoe UI'; font-size: 10pt; }
@@ -32,6 +33,7 @@ class MainWindow(QMainWindow):
         self.resize(1120, 720)
         self.setMinimumSize(900, 600)
         self.worker = None
+        self.torrent_worker = None
         self.archive_path = ""
         self.games = []
         self._build()
@@ -62,7 +64,7 @@ class MainWindow(QMainWindow):
             if label == "Главная":
                 btn.setChecked(True)
         side.addStretch()
-        status = QLabel("●  Готов к работе\n    Версия 0.1.0")
+        status = QLabel("●  Готов к работе\n    Версия 0.2.0")
         status.setStyleSheet("color:#25e4c4; padding:12px; background:rgba(22,48,70,160); border:1px solid #3b6594; border-radius:12px;")
         side.addWidget(status)
         layout.addWidget(sidebar)
@@ -158,10 +160,39 @@ class MainWindow(QMainWindow):
             self.games_list = list_widget
         else:
             self.archives_list = list_widget
+            actions = QHBoxLayout()
             add = QPushButton("Добавить архив")
             add.setObjectName("primary")
             add.clicked.connect(self.choose_archive)
-            p.addWidget(add)
+            torrent_file = QPushButton("Добавить .torrent")
+            torrent_file.clicked.connect(self.choose_torrent)
+            magnet = QPushButton("Добавить Magnet")
+            magnet.clicked.connect(self.add_magnet)
+            actions.addWidget(add)
+            actions.addWidget(torrent_file)
+            actions.addWidget(magnet)
+            p.addLayout(actions)
+            self.torrent_status = QLabel("BitTorrent: ожидание задачи")
+            self.torrent_status.setObjectName("muted")
+            p.addWidget(self.torrent_status)
+            self.torrent_progress = QProgressBar()
+            self.torrent_progress.setRange(0, 100)
+            p.addWidget(self.torrent_progress)
+            self.torrent_details = QLabel("0 Б / —     Скорость: —")
+            self.torrent_details.setObjectName("muted")
+            p.addWidget(self.torrent_details)
+            self.torrent_destination = QLineEdit(str(Path.home() / "Downloads" / "Basinpack"))
+            self.torrent_destination.setPlaceholderText("Папка загрузки торрентов")
+            p.addWidget(self.torrent_destination)
+            torrent_actions = QHBoxLayout()
+            choose_download_folder = QPushButton("Папка загрузки")
+            choose_download_folder.clicked.connect(self.choose_torrent_destination)
+            self.stop_torrent_btn = QPushButton("Остановить загрузку")
+            self.stop_torrent_btn.setEnabled(False)
+            self.stop_torrent_btn.clicked.connect(self.cancel_torrent)
+            torrent_actions.addWidget(choose_download_folder)
+            torrent_actions.addWidget(self.stop_torrent_btn)
+            p.addLayout(torrent_actions)
         v.addWidget(panel)
         return page
 
@@ -186,7 +217,7 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(page)
         panel = self._panel()
         p = QVBoxLayout(panel)
-        p.addWidget(QLabel("Basinpack 0.1.0"))
+        p.addWidget(QLabel("Basinpack 0.2.0"))
         p.addWidget(QLabel("Лёгкий менеджер локальных игровых архивов."))
         p.addWidget(QLabel("ZIP распаковывается встроенными средствами Python. Для RAR/7Z используется установленный 7-Zip."))
         p.addStretch()
@@ -203,6 +234,63 @@ class MainWindow(QMainWindow):
             self.archive_path = path
             self.file_label.setText(Path(path).name)
             self.archives_list.addItem(QListWidgetItem(path))
+
+    def choose_torrent(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Выберите файл .torrent", "", "Torrent (*.torrent)")
+        if path:
+            self.start_torrent(path)
+
+    def add_magnet(self):
+        value, ok = QInputDialog.getText(self, "Magnet-ссылка", "Вставьте magnet-ссылку:")
+        if ok and value.strip():
+            if not value.strip().lower().startswith("magnet:?"):
+                QMessageBox.warning(self, "Basinpack", "Ссылка должна начинаться с magnet:?")
+                return
+            self.start_torrent(value.strip())
+
+    def choose_torrent_destination(self):
+        path = QFileDialog.getExistingDirectory(self, "Папка загрузки", self.torrent_destination.text())
+        if path:
+            self.torrent_destination.setText(path)
+
+    def start_torrent(self, source):
+        if self.torrent_worker and self.torrent_worker.isRunning():
+            QMessageBox.information(self, "Basinpack", "Сначала остановите текущую BitTorrent-загрузку.")
+            return
+        destination = self.torrent_destination.text().strip()
+        if not destination:
+            QMessageBox.warning(self, "Basinpack", "Укажите папку загрузки.")
+            return
+        self.torrent_worker = TorrentWorker(source, destination)
+        self.torrent_worker.progress.connect(self.on_torrent_progress)
+        self.torrent_worker.finished_ok.connect(self.on_torrent_finished)
+        self.torrent_worker.failed.connect(self.on_torrent_failed)
+        self.stop_torrent_btn.setEnabled(True)
+        self.torrent_status.setText("Подключение к BitTorrent-сети…")
+        self.torrent_worker.start()
+
+    def on_torrent_progress(self, percent, done, total, speed, state):
+        self.torrent_progress.setValue(percent)
+        total_text = self._fmt(total) if total else "размер определяется"
+        self.torrent_details.setText(f"{self._fmt(done)} / {total_text}     Скорость: {speed}")
+        self.torrent_status.setText(f"Состояние: {state}")
+
+    def on_torrent_finished(self, folder):
+        self.stop_torrent_btn.setEnabled(False)
+        self.torrent_status.setText("Загрузка завершена. Файлы сохранены в выбранную папку.")
+        self.archives_list.addItem(QListWidgetItem(f"Загружено через BitTorrent — {folder}"))
+        QMessageBox.information(self, "Basinpack", "Загрузка завершена. Выберите полученный архив для распаковки.")
+
+    def on_torrent_failed(self, message):
+        self.stop_torrent_btn.setEnabled(False)
+        self.torrent_status.setText("Ошибка BitTorrent-загрузки")
+        QMessageBox.critical(self, "Ошибка загрузки", message)
+
+    def cancel_torrent(self):
+        if self.torrent_worker and self.torrent_worker.isRunning():
+            self.torrent_worker.cancel()
+            self.torrent_status.setText("Остановка загрузки…")
+            self.stop_torrent_btn.setEnabled(False)
 
     def choose_destination(self):
         path = QFileDialog.getExistingDirectory(self, "Куда распаковать", self.destination.text())
@@ -248,6 +336,15 @@ class MainWindow(QMainWindow):
         self.start_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         QMessageBox.critical(self, "Ошибка распаковки", message)
+
+    def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.worker.wait(2500)
+        if self.torrent_worker and self.torrent_worker.isRunning():
+            self.torrent_worker.cancel()
+            self.torrent_worker.wait(2500)
+        event.accept()
 
     @staticmethod
     def _fmt(value):
